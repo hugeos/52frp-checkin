@@ -4,6 +4,7 @@
 
 import { runCheckIn, sendPushPlus } from './lib.js';
 import { runCheckIn88 } from './frp88.js';
+import { browserSign52 } from './browser-sign.js';
 
 // ========== 北京时间 ==========
 
@@ -71,7 +72,12 @@ async function doCheckin(env, bjNow) {
     else {
       let result;
       try {
-        result = await runCheckIn(env);
+        // 52frp 校验 TLS 指纹：纯 API 无法通过，必须用 Browser Rendering 真实 Chromium
+        if (env.MYBROWSER) {
+          result = await browserSign52(env);
+        } else {
+          result = await runCheckIn(env);
+        }
       } catch (e) {
         result = { status: 'error', message: e.message };
       }
@@ -209,6 +215,43 @@ export default {
       return new Response(JSON.stringify(result, null, 2), {
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
       });
+    }
+
+    // 临时诊断：Browser Rendering 可用性测试（只打开首页截图，不登录不签到）
+    if (url.pathname === '/browser-test') {
+      if (!env.MYBROWSER) return new Response('no MYBROWSER binding', { status: 400 });
+      try {
+        const puppeteer = (await import('@cloudflare/puppeteer')).default;
+        let launchInfo = null;
+        try {
+          const browser = await puppeteer.launch(env.MYBROWSER);
+          try {
+            const page = await browser.newPage();
+            await page.goto('https://www.52frp.com/user/', { waitUntil: 'domcontentloaded', timeout: 40000 });
+            await new Promise((r) => setTimeout(r, 2000));
+            const title = await page.title();
+            const hasInput = await page.locator('input').count();
+            launchInfo = { ok: true, title, hasInput };
+          } finally {
+            await browser.close().catch(() => {});
+          }
+        } catch (e) {
+          launchInfo = { ok: false, error: e.message };
+        }
+        let limitsInfo = null;
+        try {
+          limitsInfo = await puppeteer.limits(env.MYBROWSER);
+        } catch (e) {
+          limitsInfo = { err: e.message };
+        }
+        return new Response(JSON.stringify({ limits: limitsInfo, launch: launchInfo }), {
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      } catch (e) {
+        return new Response(JSON.stringify({ ok: false, error: e.message }), {
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
     }
 
     // 查看今日签到时间
