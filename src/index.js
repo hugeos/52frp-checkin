@@ -199,10 +199,10 @@ export default {
     ctx.waitUntil(doCheckin(env, bj));
   },
 
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    // 手动触发签到
+    // 手动触发签到（异步执行：立即返回，后台跑完再推送，因 Browser Rendering 需 ~1 分钟超 HTTP 响应时限）
     if (url.pathname === '/run' || url.pathname === '/') {
       const bj = beijingNow();
       const mins = timeMin(bj);
@@ -211,8 +211,8 @@ export default {
           headers: { 'Content-Type': 'application/json; charset=utf-8' },
         });
       }
-      const result = await doCheckin(env, bj);
-      return new Response(JSON.stringify(result, null, 2), {
+      ctx.waitUntil(doCheckin(env, bj));
+      return new Response(JSON.stringify({ started: true, note: '签到已在后台执行，稍后推送结果' }), {
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
       });
     }
@@ -230,8 +230,8 @@ export default {
             await page.goto('https://www.52frp.com/user/', { waitUntil: 'domcontentloaded', timeout: 40000 });
             await new Promise((r) => setTimeout(r, 2000));
             const title = await page.title();
-            const hasInput = await page.locator('input').count();
-            launchInfo = { ok: true, title, hasInput };
+            const inputs = await page.$$('input');
+            launchInfo = { ok: true, title, hasInput: inputs.length };
           } finally {
             await browser.close().catch(() => {});
           }

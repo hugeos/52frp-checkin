@@ -2,6 +2,7 @@
 // 52frp 校验 TLS 指纹：纯 API（Node/Worker fetch）的 TLS 指纹不是 Chrome，被服务端拒绝（400 签到失败）
 // Browser Rendering 在 Worker 内运行真实 Chromium（Chrome TLS 指纹），可正常签到
 // 免费计划每天 10 分钟浏览器时间，单次签到约 30~60 秒，绰绰有余
+// 注意：必须用 puppeteer 原生 API（page.$$ / page.$ / elementHandle），不要用 Playwright 风格选择器
 
 import puppeteer from '@cloudflare/puppeteer';
 
@@ -12,25 +13,43 @@ function wait(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+// 按文本找按钮并点击
+async function clickButtonByText(page, text) {
+  const btns = await page.$$('button');
+  for (const b of btns) {
+    const t = await b.evaluate((el) => (el.textContent || '').trim());
+    if (t.includes(text)) {
+      await b.click({ force: true }).catch(() => {});
+      return true;
+    }
+  }
+  return false;
+}
+
 // 拖拽滑块（真实轨迹模拟，登录页必过）
 async function dragSlider(page) {
-  const holder = page.locator('text=按住滑块').first();
-  await holder.waitFor({ timeout: 10000 });
-  const box = await holder.evaluateHandle((el) => {
-    let p = el;
-    for (let i = 0; i < 8; i++) {
-      if (!p.parentElement) break;
-      p = p.parentElement;
-      const r = p.getBoundingClientRect();
-      if (r.width > 200 && r.height < 80) return p;
+  // 用 evaluate 找包含"按住滑块"的容器（不依赖 ::-p-text 伪选择器）
+  const box = await page.evaluate(() => {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const t = node.textContent || '';
+      if (t.includes('按住滑块') || t.includes('滑动滑块') || t.includes('拖动滑块') || t.includes('滑动验证')) {
+        let p = node.parentElement;
+        for (let i = 0; i < 8; i++) {
+          if (!p) break;
+          const r = p.getBoundingClientRect();
+          if (r.width > 200 && r.height < 80) return { x: r.x, y: r.y, width: r.width, height: r.height };
+          p = p.parentElement;
+        }
+      }
     }
-    return p;
+    return null;
   });
-  const b = await box.asElement().boundingBox();
-  if (!b) throw new Error('滑块定位失败');
-  const sx = b.x + b.width * 0.05;
-  const sy = b.y + b.height / 2;
-  const tx = b.x + b.width * 0.95;
+  if (!box) throw new Error('滑块容器定位失败');
+  const sx = box.x + box.width * 0.05;
+  const sy = box.y + box.height / 2;
+  const tx = box.x + box.width * 0.95;
   await page.mouse.move(sx, sy);
   await page.mouse.down();
   for (let i = 1; i <= 40; i++) {
@@ -61,16 +80,19 @@ export async function browserSign52(env) {
     await wait(2500);
 
     // 2. 填账号密码
-    const inputs = page.locator('input');
-    await inputs.nth(0).fill(u);
-    await inputs.nth(1).fill(p);
+    await page.waitForSelector('input', { timeout: 10000 });
+    const inputs = await page.$$('input');
+    if (inputs.length < 2) return { status: 'error', message: '登录表单输入框不足' };
+    await inputs[0].type(u);
+    await inputs[1].type(p);
     await wait(500);
 
     // 3. 拖滑块
     await dragSlider(page);
 
     // 4. 点登录
-    await page.locator('button:has-text("登录")').first().click();
+    const ok = await clickButtonByText(page, '登录');
+    if (!ok) return { status: 'error', message: '未找到登录按钮' };
     await wait(6000);
     if (page.url().includes('auth/login')) {
       return { status: 'error', message: '登录失败（可能滑块未过）' };
@@ -78,18 +100,15 @@ export async function browserSign52(env) {
 
     // 5. 关公告弹窗（会拦截签到按钮点击）
     await wait(2000);
-    const dlg = page.locator('.announcement-fullscreen-overlay button, button:has-text("知道了"), .el-dialog__close').first();
-    if ((await dlg.count()) && (await dlg.isVisible())) {
-      await dlg.click({ force: true }).catch(() => {});
-      await wait(1500);
-    }
+    await clickButtonByText(page, '知道了').catch(() => {});
+    await clickButtonByText(page, '关闭').catch(() => {});
+    await wait(1500);
 
     // 6. 点签到
-    const signBtn = page.locator('button:has-text("签到")').first();
-    if (!(await signBtn.count())) {
+    const signed = await clickButtonByText(page, '签到');
+    if (!signed) {
       return { status: 'error', message: '未找到签到按钮（可能今日已签或页面异常）' };
     }
-    await signBtn.click({ force: true });
     await wait(5000);
 
     // 7. 复查服务端（通过页面内 fetch，带登录 cookie）
