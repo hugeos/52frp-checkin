@@ -81,6 +81,8 @@ async function doCheckin(env, bjNow) {
       } catch (e) {
         result = { status: 'error', message: e.message };
       }
+      // 记录最近一次执行详情（便于诊断）
+      await kv.put(`last52:${date}`, JSON.stringify(result), { expirationTtl: 86400 });
 
       if (result.status === 'success') {
         await kv.put(doneKey, 'ok', { expirationTtl: 86400 });
@@ -202,7 +204,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    // 手动触发签到（异步执行：立即返回，后台跑完再推送，因 Browser Rendering 需 ~1 分钟超 HTTP 响应时限）
+    // 手动触发签到（同步执行：Browser Rendering 需 ~60 秒，客户端需设置长超时）
     if (url.pathname === '/run' || url.pathname === '/') {
       const bj = beijingNow();
       const mins = timeMin(bj);
@@ -211,8 +213,8 @@ export default {
           headers: { 'Content-Type': 'application/json; charset=utf-8' },
         });
       }
-      ctx.waitUntil(doCheckin(env, bj));
-      return new Response(JSON.stringify({ started: true, note: '签到已在后台执行，稍后推送结果' }), {
+      const result = await doCheckin(env, bj);
+      return new Response(JSON.stringify(result, null, 2), {
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
       });
     }
@@ -252,6 +254,15 @@ export default {
           headers: { 'Content-Type': 'application/json; charset=utf-8' },
         });
       }
+    }
+
+    // 诊断：查看 52frp 最近一次执行详情
+    if (url.pathname === '/last52') {
+      const d = url.searchParams.get('date') || todayStr(beijingNow());
+      const v = await env.SIGN_STATE.get(`last52:${d}`);
+      return new Response(v || JSON.stringify({ status: 'none', message: '无记录' }), {
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      });
     }
 
     // 查看今日签到时间
